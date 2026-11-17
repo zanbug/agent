@@ -38,7 +38,7 @@
 #            shell: duration, CPU, peak memory, exit code, stderr tail on failure).
 #            Zanbug unreachable / no key / unreadable conf → the job still runs.
 set -u
-AGENT_VERSION="2.0.0"
+AGENT_VERSION="2.0.2"
 # legacy: bugban → zanbug (2026-10-07) — old env overrides still honoured
 [ -n "${BUGBAN_AGENT_CONF:-}" ] && [ -z "${ZANBUG_AGENT_CONF:-}" ] && ZANBUG_AGENT_CONF="$BUGBAN_AGENT_CONF"
 [ -n "${BUGBAN_AGENT_STATE:-}" ] && [ -z "${ZANBUG_AGENT_STATE:-}" ] && ZANBUG_AGENT_STATE="$BUGBAN_AGENT_STATE"
@@ -302,10 +302,12 @@ modules_json() {
 }
 # POST $2 (json) to $1 (path). Sets HTTP_CODE and RESP. Returns 0 on 2xx.
 post_json() {
-    local tmp; tmp="$(mktemp)"
+    # gövdə FAYL ilə verilir: 100-lük slow-log batch-i 128 KB tək-arqument limitini aşır (E2BIG → curl heç başlamır, HTTP 000 dövrü)
+    local tmp body; tmp="$(mktemp)"; body="$(mktemp)"
+    printf '%s' "$2" > "$body"
     HTTP_CODE="$(curl -sS -m 20 -o "$tmp" -w '%{http_code}' -X POST "$ZANBUG_HOST$1" \
-        -H "X-Zanbug-Key: $ZANBUG_API_KEY" -H "Content-Type: application/json" -H "User-Agent: $UA" --data-binary "$2" 2>>"$LOG_FILE")" || HTTP_CODE="000"
-    RESP="$(cat "$tmp" 2>/dev/null)"; rm -f "$tmp"
+        -H "X-Zanbug-Key: $ZANBUG_API_KEY" -H "Content-Type: application/json" -H "User-Agent: $UA" --data-binary "@$body" 2>>"$LOG_FILE")" || HTTP_CODE="000"
+    RESP="$(cat "$tmp" 2>/dev/null)"; rm -f "$tmp" "$body"
     case "$HTTP_CODE" in 2*) return 0;; *) return 1;; esac
 }
 apply_config() {
@@ -779,6 +781,30 @@ redis_after_push() {
 # stdout untouched, stderr passed through (a copy of the tail is kept for
 # meta.error), the exit code is returned as is. Reporting is best-effort and
 # silent (cron would mail anything we print): short timeout, errors → agent log.
+# Circuit breaker for `exec` reports. A cron job must never be held up because
+# Zanbug is down: after a failed report, further reports are skipped for 30s,
+# 60s, 120s ... (cap 10 min) via a tiny state file ("fails until_epoch"). The
+# first report after the cool-down is the probe; a success clears the file.
+brk_file() { echo "${TMPDIR:-/tmp}/zanbug-agent-breaker-$(id -u 2>/dev/null || echo 0)"; }
+brk_allow() {
+    local f fails until now; f="$(brk_file)"; now="$(date +%s)"
+    [ -r "$f" ] || return 0
+    read -r fails until < "$f" 2>/dev/null || return 0
+    case "${until:-}" in ''|*[!0-9]*) return 0;; esac
+    [ "$now" -ge "$until" ] || return 1
+    printf '%s %s\n' "${fails:-1}" $(( now + 5 )) > "$f" 2>/dev/null   # lease one probe
+    return 0
+}
+brk_ok() { rm -f "$(brk_file)" 2>/dev/null; }
+brk_fail() {
+    local f fails=0 until cool; f="$(brk_file)"
+    [ -r "$f" ] && { read -r fails until < "$f" 2>/dev/null || true; }
+    case "${fails:-}" in ''|*[!0-9]*) fails=0;; esac
+    fails=$(( fails + 1 )); [ "$fails" -gt 10 ] && fails=10
+    cool=$(( 30 * (1 << (fails - 1)) )); [ "$cool" -gt 600 ] && cool=600
+    printf '%s %s\n' "$fails" $(( $(date +%s) + cool )) > "$f" 2>/dev/null
+    return 0
+}
 ms_now() { local t; t="$(date +%s%3N 2>/dev/null)"; case "$t" in *N|'') echo $(( $(date +%s) * 1000 ));; *) echo "$t";; esac; }
 cmd_exec() {
     local name=""
@@ -828,15 +854,25 @@ cmd_exec() {
     [ -n "$err" ] && meta="$meta,\"error\":$(jstr "$err")"
     local row
     row="{\"run_id\":$(jstr "${run_id:0:40}"),\"command\":$(jstr "$name"),\"source\":\"cron\",\"runtime\":\"shell\",\"started_at\":\"$started\",\"finished_at\":\"$(now_iso)\",\"duration_ms\":$((t1 - t0)),\"cpu_ms\":$(jnum "$cpu"),\"peak_memory_bytes\":$(jnum "$mem"),\"exit_code\":$rc,\"hostname\":$(jstr "$HOST_NAME"),\"pid\":$$,\"sdk_version\":\"agent-$AGENT_VERSION\",\"meta\":{$meta}}"
-    # the project's ingest limit may be busy (SDK, agent backlog) → retry 429/5xx/network twice
-    local code try
-    for try in 5 20 0; do
-        code="$(curl -s -m 10 --connect-timeout 5 -o /dev/null -w '%{http_code}' -X POST "$ZANBUG_HOST/api/ingest/runs" \
-            -H "X-Zanbug-Key: $ZANBUG_API_KEY" -H "Content-Type: application/json" -H "User-Agent: $UA" \
-            --data-binary "{\"runs\":[$row]}" 2>/dev/null)" || code="000"
-        case "$code" in 429|5*|000) [ "$try" -gt 0 ] && sleep "$try";; *) break;; esac
-    done
-    case "$code" in 2*) ;; *) printf '%s exec: report of "%s" failed (HTTP %s)\n' "$(now_iso)" "$name" "$code" >> "$elog" 2>/dev/null;; esac
+    # Zanbug down (recent failure, cool-down not over) → skip instantly, never hold the cron slot.
+    # The project's ingest limit may be busy (429) → retry twice with a pause; a dead server
+    # (network error / 5xx) is NOT retried here — it opens the breaker instead.
+    local code="" try
+    if brk_allow; then
+        for try in 5 20 0; do
+            code="$(curl -s -m 10 --connect-timeout 3 -o /dev/null -w '%{http_code}' -X POST "$ZANBUG_HOST/api/ingest/runs" \
+                -H "X-Zanbug-Key: $ZANBUG_API_KEY" -H "Content-Type: application/json" -H "User-Agent: $UA" \
+                --data-binary "{\"runs\":[$row]}" 2>/dev/null)" || code="000"
+            case "$code" in
+                429) [ "$try" -gt 0 ] && sleep "$try";;
+                000|5*) brk_fail; break;;
+                *) brk_ok; break;;
+            esac
+        done
+    else
+        code="skipped"
+    fi
+    case "$code" in 2*|skipped) ;; *) printf '%s exec: report of "%s" failed (HTTP %s)\n' "$(now_iso)" "$name" "$code" >> "$elog" 2>/dev/null;; esac
     exit "$rc"
 }
 # kill a process and all its descendants (tail/awk grandchildren of the tailer subshells)
