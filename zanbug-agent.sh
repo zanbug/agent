@@ -785,9 +785,19 @@ redis_after_push() {
 # Zanbug is down: after a failed report, further reports are skipped for 30s,
 # 60s, 120s ... (cap 10 min) via a tiny state file ("fails until_epoch"). The
 # first report after the cool-down is the probe; a success clears the file.
-brk_file() { echo "${TMPDIR:-/tmp}/zanbug-agent-breaker-$(id -u 2>/dev/null || echo 0)"; }
+# The file lives in a private dir (root: $STATE_DIR, other users: their own
+# state dir), never at a predictable /tmp path another user could pre-create
+# or symlink. No usable dir → no breaker (reports still go out).
+brk_file() {
+    local d
+    if [ "$(id -u 2>/dev/null || echo 0)" = "0" ]; then d="$STATE_DIR"
+    else d="${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/zanbug-agent"; fi
+    [ -d "$d" ] || mkdir -p -m 700 "$d" 2>/dev/null || return 1
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -w "$d" ] || return 1
+    echo "$d/exec-breaker"
+}
 brk_allow() {
-    local f fails until now; f="$(brk_file)"; now="$(date +%s)"
+    local f fails until now; f="$(brk_file)" || return 0; now="$(date +%s)"
     [ -r "$f" ] || return 0
     read -r fails until < "$f" 2>/dev/null || return 0
     case "${until:-}" in ''|*[!0-9]*) return 0;; esac
@@ -795,9 +805,9 @@ brk_allow() {
     printf '%s %s\n' "${fails:-1}" $(( now + 5 )) > "$f" 2>/dev/null   # lease one probe
     return 0
 }
-brk_ok() { rm -f "$(brk_file)" 2>/dev/null; }
+brk_ok() { local f; f="$(brk_file)" || return 0; rm -f "$f" 2>/dev/null; return 0; }
 brk_fail() {
-    local f fails=0 until cool; f="$(brk_file)"
+    local f fails=0 until cool; f="$(brk_file)" || return 0
     [ -r "$f" ] && { read -r fails until < "$f" 2>/dev/null || true; }
     case "${fails:-}" in ''|*[!0-9]*) fails=0;; esac
     fails=$(( fails + 1 )); [ "$fails" -gt 10 ] && fails=10
