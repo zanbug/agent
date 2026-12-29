@@ -22,19 +22,19 @@ command from the card you need; the downloaded script already contains the proje
 ```bash
 # Everything in one go (recommended): server module + MySQL/MariaDB and/or PostgreSQL if that engine
 # runs on this host — detected automatically, slow log switched on and persisted, service started.
-curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash
+curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY>
 
 # Server metrics only
-curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash -s -- --server
+curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --server
 
 # Add MySQL later (re-run is safe: key and other modules are kept, flags accumulate)
-curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash -s -- --mysql
+curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --mysql
 
 # PostgreSQL
-curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash -s -- --postgres
+curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --postgres
 
 # Any combination in one go
-curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash -s -- --server --mysql --postgres
+curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --server --mysql --postgres
 ```
 
 Generic installer (no baked key, e.g. self-hosted panel):

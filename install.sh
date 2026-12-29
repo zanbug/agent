@@ -5,7 +5,7 @@
 # add another module later (the key and the other modules are kept):
 #
 #   Server  (load / CPU / RAM / disk / IO / network + what was running on a spike)
-#     curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash          # auto: server + every DB engine found
+#     curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY>   # auto: server + every DB engine found
 #     curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --server
 #
 #   MySQL / MariaDB  (engine's own slow log → Performance tab, processlist on spikes, inventory)
@@ -37,11 +37,11 @@ set -eu
 usage() { cat <<'USAGE'
 zanbug-agent installer — one agent, three independent modules (re-run to add one; key + other modules are kept)
 
-  Everything  curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash
+  Everything  curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY>
               (no flags = --auto: server module + MySQL/MariaDB and/or PostgreSQL if that engine runs on this host)
-  Server      curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash -s -- --server
-  MySQL       curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash -s -- --mysql
-  PostgreSQL  curl -fsSL https://zanbug.com/agent/<API_KEY>/install.sh | sudo bash -s -- --postgres
+  Server      curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --server
+  MySQL       curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --mysql
+  PostgreSQL  curl -fsSL https://zanbug.com/agent/install.sh | sudo bash -s -- --key <API_KEY> --postgres
   (the per-project URL from the panel's Server tab already carries --key and --host)
 
 Options:
