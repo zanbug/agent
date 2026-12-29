@@ -38,7 +38,7 @@
 #            shell: duration, CPU, peak memory, exit code, stderr tail on failure).
 #            Zanbug unreachable / no key / unreadable conf → the job still runs.
 set -u
-AGENT_VERSION="2.0.2"
+AGENT_VERSION="2.0.3"
 # legacy: bugban → zanbug (2026-10-07) — old env overrides still honoured
 [ -n "${BUGBAN_AGENT_CONF:-}" ] && [ -z "${ZANBUG_AGENT_CONF:-}" ] && ZANBUG_AGENT_CONF="$BUGBAN_AGENT_CONF"
 [ -n "${BUGBAN_AGENT_STATE:-}" ] && [ -z "${ZANBUG_AGENT_STATE:-}" ] && ZANBUG_AGENT_STATE="$BUGBAN_AGENT_STATE"
